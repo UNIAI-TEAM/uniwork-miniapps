@@ -1,0 +1,52 @@
+name: Auth Samples Compliance
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "auth-samples/**"
+      - "scripts/**"
+      - ".github/workflows/auth-samples.yml"
+  pull_request:
+    paths:
+      - "auth-samples/**"
+      - "scripts/**"
+      - ".github/workflows/auth-samples.yml"
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    outputs:
+      samples: ${{ steps.list.outputs.samples }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: |
+          samples=$(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const root = "auth-samples";
+            const dirs = fs.readdirSync(root, { withFileTypes: true })
+              .filter(d => d.isDirectory() && fs.existsSync(path.join(root, d.name, "check.json")))
+              .map(d => d.name)
+              .sort();
+            process.stdout.write(JSON.stringify(dirs));
+          ')
+          echo "samples=$samples" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: discover
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: ${{ fromJson(needs.discover.outputs.samples) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install @uniworkos/app CLI
+        run: npm install -g @uniworkos/app
+      - name: Run compliance suite for ${{ matrix.sample }}
+        run: node scripts/check-auth-samples.mjs ${{ matrix.sample }}

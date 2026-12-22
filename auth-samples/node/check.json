@@ -1,0 +1,27 @@
+{
+  "name": "node",
+  "port": 18101,
+  "containerPort": 8080,
+  "callbackPort": 18201,
+  "healthPath": "/health",
+  "manifestHost": "auth-sample.example",
+  "clientId": "uniwork-miniapp",
+  "scopes": ["openid", "profile", "email", "offline_access", "items.read"],
+  "apiPath": "/v1/items",
+  "otherApp": {
+    "tokenPath": "/oauth/token",
+    "clientId": "other-app",
+    "scope": "other.read"
+  },
+  "testUser": {
+    "email": "alice@acme.example",
+    "password": "demo-pass-123"
+  },
+  "authSteps": {
+    "loginPath": "/login",
+    "emailField": "email",
+    "passwordField": "password",
+    "consentSubmitField": "decision",
+    "consentApproveValue": "approve"
+  }
+}

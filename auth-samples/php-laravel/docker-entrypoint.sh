@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+if [ -z "$APP_KEY" ]; then
+  export APP_KEY="base64:$(php -r 'echo base64_encode(random_bytes(32));')"
+fi
+
+rm -f /app/database/database.sqlite
+touch /app/database/database.sqlite
+
+php artisan migrate --force
+php artisan passport:keys --force
+php artisan app:seed-demo
+
+exec php -S "0.0.0.0:${PORT:-8080}" -t /app/public /app/public/index.php

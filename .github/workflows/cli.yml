@@ -1,0 +1,39 @@
+name: CLI on three systems
+
+# Runs the published CLI the way the README tells people to.
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - ".github/workflows/cli.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  quick-start:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npx --yes @uniworkos/app version
+      - run: npx --yes @uniworkos/app init sample-miniapp
+      - run: npx --yes @uniworkos/app check --sample --auth --live
+        working-directory: sample-miniapp
+      - run: npx --yes @uniworkos/app pack
+        working-directory: sample-miniapp
+      - name: Open the preview page
+        working-directory: sample-miniapp
+        run: |
+          npx --yes @uniworkos/app dev --sample --no-open --port 4391 &
+          curl --silent --show-error --fail --output /dev/null --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:4391/

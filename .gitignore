@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.uniwork-token.json
+*.log
+node_modules/
+auth-samples/dotnet/bin/
+auth-samples/dotnet/obj/
+auth-samples/java-spring/target/
+auth-samples/php-laravel/vendor/
+auth-samples/php-laravel/storage/oauth-*.key
+auth-samples/php-laravel/database/*.sqlite

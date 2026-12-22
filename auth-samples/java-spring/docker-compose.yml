@@ -1,0 +1,10 @@
+services:
+  auth-sample-java-spring:
+    build: .
+    ports:
+      - "127.0.0.1:18103:8080"
+    environment:
+      PORT: "8080"
+      PUBLIC_URL: "${PUBLIC_URL:-http://127.0.0.1:18103}"
+      UNIWORK_CLIENT_ID: "${UNIWORK_CLIENT_ID:-uniwork-miniapp}"
+      UNIWORK_REDIRECT_URI: "${UNIWORK_REDIRECT_URI:-https://uniworkos.com/api/v1/integrations/oauth/callback/127.0.0.1_18103}"
