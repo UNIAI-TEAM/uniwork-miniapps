@@ -1,6 +1,6 @@
 # Node.js Sign-in Door Template (`oidc-provider`)
 
-Reference OAuth 2.1 / OIDC sign-in door built with **Node.js 22**, **Express 4**, and **`oidc-provider` 9.1.2**, joined to an existing session-based application ("Acme Desk").
+Reference OAuth 2.1 / OIDC sign-in door built with **Node.js 22**, **Express 4**, and **`oidc-provider` 9.16.3**, joined to an existing session-based application ("Acme Desk").
 
 ## Run in one command
 
@@ -10,7 +10,7 @@ docker compose up --build
 
 The server listens on `http://127.0.0.1:18101`.
 
-Demo accounts:
+Demo accounts, for your machine only:
 - `alice@acme.example` / `demo-pass-123`
 - `bob@acme.example` / `demo-pass-456`
 
@@ -33,6 +33,16 @@ Search for `UNIWORK-HOOK` in [src/server.js](./src/server.js) to wire this templ
 3. `UNIWORK-HOOK:login-redirect` — Redirects unauthenticated `/interaction/:uid` requests to your existing `/login` page with `returnTo`.
 4. `UNIWORK-HOOK:userinfo-claims` — Maps your user record to `sub`, `preferred_username`, `email`, and `name` for `/oauth/userinfo`.
 5. `UNIWORK-HOOK:api-token-auth` — Validates Bearer tokens on `/v1/items` against the live token store (rejecting revoked tokens and tokens from other clients immediately).
+
+## Before you go live
+
+This template is a starting point, not a finished server.
+
+- **Demo accounts.** Their passwords are public. Connect your own user table and delete them.
+- **Storage.** Sessions, codes and tokens are kept in memory. A restart signs everybody out and disconnects every UniWork user. Give `oidc-provider` an [adapter](https://github.com/panva/node-oidc-provider/blob/main/docs/README.md#adapter) for your database.
+- **Keys.** `generateSigningJwk()` makes a new key at every start, and so does `COOKIE_SECRET` when it is not set. Load both from your secret store.
+- **Addresses.** Serve it over https. Set `PUBLIC_URL` to that address, and `UNIWORK_REDIRECT_URI` to the one `npx @uniworkos/app check --auth` prints.
+- **Login page.** The demo login does not limit wrong passwords. Yours has to.
 
 ## Verify compliance
 

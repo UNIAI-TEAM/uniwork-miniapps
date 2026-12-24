@@ -1,6 +1,9 @@
 #!/bin/sh
 set -e
 
+# DEMO ONLY: this deletes the database, makes new keys and runs the development server of PHP.
+# See "Before you go live" in README.md.
+
 if [ -z "$APP_KEY" ]; then
   export APP_KEY="base64:$(php -r 'echo base64_encode(random_bytes(32));')"
 fi

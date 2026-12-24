@@ -14,6 +14,7 @@ class SeedDemo extends Command
 
     public function handle(): int
     {
+        // DEMO ONLY: these accounts and passwords are public. Remove them before you go live.
         User::query()->updateOrCreate(
             ['id' => 'user-alice'],
             [
@@ -37,49 +38,38 @@ class SeedDemo extends Command
         // UNIWORK-HOOK:uniwork-client-config
         // Single pre-registered public client for UniWork (secret = null -> PKCE public client).
         // Dynamic client registration is disabled; redirect_uri is matched literally (RFC 9700 §4.4.2.2).
-        $uniworkClientId = env('UNIWORK_CLIENT_ID', 'uniwork-miniapp');
-        $uniworkRedirectUri = env(
-            'UNIWORK_REDIRECT_URI',
-            'https://uniworkos.com/api/v1/integrations/oauth/callback/auth-sample.example'
-        );
-        $otherClientId = env('OTHER_APP_CLIENT_ID', 'other-app');
-        $otherClientSecret = trim((string) env('OTHER_APP_CLIENT_SECRET', ''));
-
-        $now = now();
-        DB::table('oauth_clients')->updateOrInsert(
-            ['id' => $uniworkClientId],
-            [
-                'user_id' => null,
-                'name' => 'UniWork Miniapp',
-                'secret' => null,
-                'provider' => null,
-                'redirect' => $uniworkRedirectUri,
-                'personal_access_client' => false,
-                'password_client' => false,
-                'revoked' => false,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]
+        $this->seedClient(
+            config('uniwork.client_id'),
+            'UniWork Miniapp',
+            null,
+            [config('uniwork.redirect_uri')],
+            ['authorization_code', 'refresh_token']
         );
 
-        if ($otherClientSecret !== '') {
-            DB::table('oauth_clients')->updateOrInsert(
-                ['id' => $otherClientId],
-                [
-                    'user_id' => null,
-                    'name' => 'Other App (Negative Test)',
-                    'secret' => $otherClientSecret,
-                    'provider' => null,
-                    'redirect' => '',
-                    'personal_access_client' => false,
-                    'password_client' => false,
-                    'revoked' => false,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ]
+        $other = config('uniwork.other_app');
+        if ($other['client_secret'] !== '') {
+            $this->seedClient(
+                $other['client_id'],
+                'Other App (Negative Test)',
+                Hash::make($other['client_secret']),
+                [],
+                ['client_credentials']
             );
         }
 
         return self::SUCCESS;
+    }
+
+    private function seedClient(string $id, string $name, ?string $secret, array $redirectUris, array $grantTypes): void
+    {
+        DB::table('oauth_clients')->updateOrInsert(['id' => $id], [
+            'name' => $name,
+            'secret' => $secret,
+            'redirect_uris' => json_encode($redirectUris),
+            'grant_types' => json_encode($grantTypes),
+            'revoked' => false,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
     }
 }

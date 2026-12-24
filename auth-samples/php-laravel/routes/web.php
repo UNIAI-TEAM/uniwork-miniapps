@@ -4,10 +4,13 @@ use Defuse\Crypto\Crypto;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Route;
+use Laravel\Passport\Http\Controllers\AccessTokenController;
+use Laravel\Passport\Http\Controllers\ApproveAuthorizationController;
+use Laravel\Passport\Http\Controllers\AuthorizationController;
+use Laravel\Passport\Http\Controllers\DenyAuthorizationController;
 use Laravel\Passport\Passport;
-use Laravel\Passport\RefreshTokenRepository;
-use Laravel\Passport\TokenRepository;
 use Lcobucci\JWT\Encoding\JoseEncoder;
 use Lcobucci\JWT\Signer\Key\InMemory;
 use Lcobucci\JWT\Signer\Rsa\Sha256;
@@ -26,7 +29,7 @@ Route::get('/health', function () {
 });
 
 Route::get('/.well-known/oauth-authorization-server', function () {
-    $issuer = rtrim(env('PUBLIC_URL', 'http://127.0.0.1:8080'), '/');
+    $issuer = config('uniwork.issuer');
 
     return response()->json([
         'issuer' => $issuer,
@@ -74,13 +77,17 @@ Route::post('/logout', function (Request $request) {
     return redirect('/login');
 });
 
-// --- OAuth / OIDC endpoints supplementing Laravel Passport ---
+// --- OAuth / OIDC endpoints: the ones of Laravel Passport that UniWork needs, and what it lacks ---
 
-Route::post('/oauth/revoke', function (
-    Request $request,
-    TokenRepository $tokens,
-    RefreshTokenRepository $refreshTokens
-) {
+Route::post('/oauth/token', [AccessTokenController::class, 'issueToken'])->middleware('throttle');
+Route::get('/oauth/authorize', [AuthorizationController::class, 'authorize']);
+Route::middleware('auth')->group(function () {
+    Route::post('/oauth/authorize', [ApproveAuthorizationController::class, 'approve']);
+    Route::delete('/oauth/authorize', [DenyAuthorizationController::class, 'deny']);
+});
+
+// Revoking either token ends the whole sign-in: UniWork sends the refresh token only.
+Route::post('/oauth/revoke', function (Request $request) {
     $clientId = trim((string) ($request->getUser() ?: $request->input('client_id', '')));
     $clientSecret = (string) ($request->getPassword() ?: $request->input('client_secret', ''));
     if ($clientId === '') {
@@ -95,10 +102,15 @@ Route::post('/oauth/revoke', function (
         return response()->json(['error' => 'invalid_client'], 401);
     }
     if ($client->secret !== null && $client->secret !== '') {
-        if (!hash_equals((string) $client->secret, $clientSecret)) {
+        if (!Hash::check($clientSecret, $client->secret)) {
             return response()->json(['error' => 'invalid_client'], 401);
         }
     }
+
+    $revokeSignIn = function (string $accessTokenId): void {
+        Passport::token()->newQuery()->whereKey($accessTokenId)->update(['revoked' => true]);
+        Passport::refreshToken()->newQuery()->where('access_token_id', $accessTokenId)->update(['revoked' => true]);
+    };
 
     $raw = trim((string) $request->input('token', ''));
     if ($raw === '') {
@@ -117,10 +129,9 @@ Route::post('/oauth/revoke', function (
             if ($validator->validate($jwt, $signedWith)) {
                 $jti = $jwt->claims()->get('jti');
                 if (is_string($jti) && $jti !== '') {
-                    $record = $tokens->find($jti);
+                    $record = Passport::token()->newQuery()->find($jti);
                     if ($record && (string) $record->client_id === (string) $client->id) {
-                        $tokens->revokeAccessToken($jti);
-                        $refreshTokens->revokeRefreshTokensByAccessTokenId($jti);
+                        $revokeSignIn($jti);
                     }
                 }
             }
@@ -132,17 +143,12 @@ Route::post('/oauth/revoke', function (
     }
 
     try {
-        $decrypted = Crypto::decryptWithPassword($raw, app('encrypter')->getKey());
+        $decrypted = Crypto::decryptWithPassword($raw, Passport::tokenEncryptionKey(app('encrypter')));
         $payload = json_decode($decrypted, true);
         if (is_array($payload) && (string) ($payload['client_id'] ?? '') === (string) $client->id) {
-            $refreshId = $payload['refresh_token_id'] ?? null;
-            if (is_string($refreshId) && $refreshId !== '') {
-                $refreshTokens->revokeRefreshToken($refreshId);
-            }
             $accessId = $payload['access_token_id'] ?? null;
             if (is_string($accessId) && $accessId !== '') {
-                $tokens->revokeAccessToken($accessId);
-                $refreshTokens->revokeRefreshTokensByAccessTokenId($accessId);
+                $revokeSignIn($accessId);
             }
         }
     } catch (\Throwable) {
@@ -179,9 +185,8 @@ Route::get('/v1/items', function () {
         return response()->json(['error' => 'invalid_token'], 401);
     }
 
-    $uniworkClientId = env('UNIWORK_CLIENT_ID', 'uniwork-miniapp');
     $token = $user->token();
-    if (!$token || $token->client_id !== $uniworkClientId || !$user->tokenCan('items.read')) {
+    if ($token?->oauth_client_id !== config('uniwork.client_id') || !$user->tokenCan('items.read')) {
         return response()->json(['error' => 'insufficient_scope'], 403);
     }
 

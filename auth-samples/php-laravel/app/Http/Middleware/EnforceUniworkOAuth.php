@@ -14,12 +14,9 @@ class EnforceUniworkOAuth
 {
     public function handle(Request $request, Closure $next): Response
     {
-        $uniworkClientId = env('UNIWORK_CLIENT_ID', 'uniwork-miniapp');
-        $uniworkRedirectUri = env(
-            'UNIWORK_REDIRECT_URI',
-            'https://uniworkos.com/api/v1/integrations/oauth/callback/auth-sample.example'
-        );
-        $issuer = rtrim(env('PUBLIC_URL', 'http://127.0.0.1:8080'), '/');
+        $uniworkClientId = config('uniwork.client_id');
+        $uniworkRedirectUri = config('uniwork.redirect_uri');
+        $issuer = config('uniwork.issuer');
 
         if ($request->path() === 'oauth/authorize') {
             $realMethod = $request->getRealMethod();

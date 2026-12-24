@@ -157,6 +157,11 @@ const configuration = {
     jwks: "/oauth/jwks",
   },
   ttl: {
+    AccessToken: 60 * 60,
+    // Every refresh hands out a new refresh token with this lifetime.
+    RefreshToken: 30 * 24 * 60 * 60,
+    // The consent itself. A person connects again after this time, however active they are.
+    Grant: 365 * 24 * 60 * 60,
     ClientCredentials: 300,
   },
   features: {
@@ -176,6 +181,11 @@ const configuration = {
     return client.grantTypeAllowed("refresh_token");
   },
   rotateRefreshToken: true,
+  // UniWork calls your API long after the person closed the browser, so tokens do not end
+  // with the browser session.
+  async expiresWithSession() {
+    return false;
+  },
   // UNIWORK-HOOK:userinfo-claims
   // Map your existing user record to standard OIDC claims returned by /oauth/userinfo.
   async findAccount(ctx, id) {
@@ -377,6 +387,35 @@ function validateAuthorizationParams(req, res, next) {
   return next();
 }
 
+// oidc-provider keeps a browser session of its own, which knows nothing of a sign-out from your
+// product. Drop it when it belongs to someone else than the person signed in now, or UniWork
+// would receive a token of the previous person.
+async function alignProviderSession(req, _res, next) {
+  try {
+    const params = req.method === "POST" ? req.body || {} : req.query;
+    // UniWork sends prompt=login when a person wants to change accounts: sign the current one out,
+    // so that your login page comes back.
+    if (String(params.prompt || "").split(/\s+/).includes("login")) {
+      destroySession(req.cookies[SESSION_COOKIE]);
+    }
+    const cookieName = provider.cookieName("session");
+    const sessionId = req.cookies[cookieName];
+    if (!sessionId) return next();
+    const session = await provider.Session.find(sessionId);
+    // UNIWORK-HOOK:session-user
+    const user = getSessionUser(req.cookies[SESSION_COOKIE]);
+    if (session?.accountId && session.accountId !== user?.id) {
+      req.headers.cookie = req.headers.cookie
+        .split(";")
+        .filter((pair) => !pair.trim().startsWith(cookieName))
+        .join(";");
+    }
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+}
+
 // Refuse methods outside GET/POST and enforce exact redirect_uri + PKCE S256 before oidc-provider runs.
 app.use((req, res, next) => {
   if (req.path !== "/oauth/authorize") {
@@ -389,10 +428,10 @@ app.use((req, res, next) => {
   if (req.method === "POST") {
     return parseForm(req, res, (err) => {
       if (err) return next(err);
-      return validateAuthorizationParams(req, res, next);
+      return validateAuthorizationParams(req, res, () => alignProviderSession(req, res, next));
     });
   }
-  return validateAuthorizationParams(req, res, next);
+  return validateAuthorizationParams(req, res, () => alignProviderSession(req, res, next));
 });
 
 // --- Protected API endpoint ---

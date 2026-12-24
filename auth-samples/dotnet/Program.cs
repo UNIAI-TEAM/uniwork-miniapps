@@ -15,6 +15,23 @@ namespace AuthSampleDotnet;
 
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options);
 
+public sealed class RevokeWholeSignIn(IOpenIddictTokenManager tokens)
+    : IOpenIddictServerHandler<OpenIddictServerEvents.HandleRevocationRequestContext>
+{
+    public async ValueTask HandleAsync(OpenIddictServerEvents.HandleRevocationRequestContext context)
+    {
+        // The token was already checked: it is genuine and belongs to the client that sent it.
+        if (context.GenericTokenPrincipal?.GetAuthorizationId() is not { Length: > 0 } signIn)
+            return;
+
+        var all = new List<object>();
+        await foreach (var token in tokens.FindByAuthorizationIdAsync(signIn))
+            all.Add(token);
+        foreach (var token in all)
+            await tokens.TryRevokeAsync(token);
+    }
+}
+
 public static class Program
 {
     public static async Task Main(string[] args)
@@ -76,7 +93,7 @@ public static class Program
                 options.SetIssuer(new Uri(publicUrl + "/"));
                 options.SetAuthorizationEndpointUris("oauth/authorize")
                     .SetTokenEndpointUris("oauth/token")
-                    .SetUserinfoEndpointUris("oauth/userinfo")
+                    .SetUserInfoEndpointUris("oauth/userinfo")
                     .SetRevocationEndpointUris("oauth/revoke");
 
                 options.AllowAuthorizationCodeFlow()
@@ -106,6 +123,11 @@ public static class Program
                         return default;
                     }));
 
+                // UniWork revokes the refresh token when a person disconnects. End the access tokens
+                // of the same sign-in with it; OpenIddict revokes only the token it was sent.
+                options.AddEventHandler<OpenIddictServerEvents.HandleRevocationRequestContext>(handler =>
+                    handler.UseScopedHandler<RevokeWholeSignIn>());
+
                 var scopes = new List<string>
                 {
                     Scopes.OpenId,
@@ -131,7 +153,7 @@ public static class Program
                 options.UseAspNetCore()
                     .EnableAuthorizationEndpointPassthrough()
                     .EnableTokenEndpointPassthrough()
-                    .EnableUserinfoEndpointPassthrough()
+                    .EnableUserInfoEndpointPassthrough()
                     .DisableTransportSecurityRequirement();
             })
             .AddValidation(options =>
@@ -148,7 +170,7 @@ public static class Program
             {
                 ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost,
             };
-            fwdOptions.KnownNetworks.Clear();
+            fwdOptions.KnownIPNetworks.Clear();
             fwdOptions.KnownProxies.Clear();
             app.UseForwardedHeaders(fwdOptions);
         }
@@ -297,6 +319,15 @@ public static class Program
         {
             var oidcReq = ctx.GetOpenIddictServerRequest()
                 ?? throw new InvalidOperationException("OpenIddict request missing.");
+
+            // UniWork sends prompt=login when a person wants to change accounts: sign the current one
+            // out and come back without the parameter, so that your login page is shown.
+            if (HttpMethods.IsGet(ctx.Request.Method) && oidcReq.HasPromptValue(PromptValues.Login))
+            {
+                await ctx.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                var withoutPrompt = QueryString.Create(ctx.Request.Query.Where(kv => kv.Key != Parameters.Prompt));
+                return Results.Redirect($"/login?returnTo={Uri.EscapeDataString(ctx.Request.Path + withoutPrompt)}");
+            }
 
             // UNIWORK-HOOK:session-user
             var auth = await ctx.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);

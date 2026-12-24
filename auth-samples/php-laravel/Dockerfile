@@ -1,10 +1,10 @@
-FROM php:8.3.17-cli-alpine
+FROM php:8.4.29-cli-alpine
 
 RUN apk add --no-cache sqlite-dev unzip git \
     && docker-php-ext-install pdo_sqlite \
     && addgroup -S app && adduser -S app -G app
 
-COPY --from=composer:2.8.5 /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2.11.4 /usr/bin/composer /usr/bin/composer
 
 WORKDIR /app
 COPY composer.json composer.lock ./

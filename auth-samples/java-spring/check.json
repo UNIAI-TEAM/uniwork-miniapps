@@ -17,6 +17,10 @@
     "email": "alice@acme.example",
     "password": "demo-pass-123"
   },
+  "otherUser": {
+    "email": "bob@acme.example",
+    "password": "demo-pass-456"
+  },
   "authSteps": {
     "loginPath": "/login",
     "emailField": "email",

@@ -1,13 +1,12 @@
 {
     "name": "uniworkos/auth-sample-php-laravel",
     "type": "project",
-    "description": "UniWork OAuth 2.1 sign-in door template using Laravel 11 and Laravel Passport",
+    "description": "UniWork OAuth 2.1 sign-in door template using Laravel 13 and Laravel Passport",
     "license": "MIT",
     "require": {
-        "php": "^8.3",
-        "laravel/framework": "11.44.2",
-        "laravel/passport": "12.4.1",
-        "symfony/console": "7.2.1"
+        "php": "^8.4",
+        "laravel/framework": "13.49.0",
+        "laravel/passport": "13.14.0"
     },
     "autoload": {
         "psr-4": {
@@ -17,7 +16,10 @@
     "config": {
         "optimize-autoloader": true,
         "preferred-install": "dist",
-        "sort-packages": true
+        "sort-packages": true,
+        "platform": {
+            "php": "8.4.29"
+        }
     },
     "minimum-stability": "stable"
 }

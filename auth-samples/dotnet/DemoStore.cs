@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 
 namespace AuthSampleDotnet;
 
@@ -8,6 +7,7 @@ public sealed record DemoUser(string Id, string Email, string Username, string N
 public sealed record DemoItem(string Id, string Title, string Status, string OwnerId);
 
 // Existing product user & item store (replace with your own database/ORM).
+// DEMO ONLY: these accounts and passwords are public. Remove them before you go live.
 public static class DemoStore
 {
     public static readonly IReadOnlyList<DemoUser> Users =
@@ -23,10 +23,11 @@ public static class DemoStore
         new("TK-201", "Audit billing webhooks", "open", "user-bob"),
     ];
 
-    private static string HashPassword(string plain)
+    private static string HashPassword(string plain, byte[]? salt = null)
     {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"acme-demo:{plain}"));
-        return Convert.ToHexString(bytes);
+        salt ??= RandomNumberGenerator.GetBytes(16);
+        var hash = Rfc2898DeriveBytes.Pbkdf2(plain, salt, 210_000, HashAlgorithmName.SHA512, 32);
+        return $"{Convert.ToHexString(salt)}:{Convert.ToHexString(hash)}";
     }
 
     public static DemoUser? Authenticate(string? email, string? password)
@@ -36,10 +37,11 @@ public static class DemoStore
         var user = Users.FirstOrDefault(u => u.Email.Equals(email.Trim(), StringComparison.OrdinalIgnoreCase));
         if (user is null)
             return null;
-        var candidate = HashPassword(password);
+        var parts = user.PasswordHash.Split(':');
+        var candidate = HashPassword(password, Convert.FromHexString(parts[0])).Split(':')[1];
         return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(user.PasswordHash),
-            Encoding.UTF8.GetBytes(candidate))
+            Convert.FromHexString(parts[1]),
+            Convert.FromHexString(candidate))
             ? user
             : null;
     }

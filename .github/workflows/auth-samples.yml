@@ -13,13 +13,16 @@ on:
       - "scripts/**"
       - ".github/workflows/auth-samples.yml"
 
+permissions:
+  contents: read
+
 jobs:
   discover:
     runs-on: ubuntu-latest
     outputs:
       samples: ${{ steps.list.outputs.samples }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: list
         run: |
           samples=$(node -e '
@@ -42,8 +45,8 @@ jobs:
       matrix:
         sample: ${{ fromJson(needs.discover.outputs.samples) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Install @uniworkos/app CLI

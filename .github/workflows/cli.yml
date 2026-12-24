@@ -14,6 +14,8 @@ permissions:
 
 jobs:
   quick-start:
+    # The SDKs have releases here too; only those of the CLI are tested.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'uniwork-app-v')
     strategy:
       fail-fast: false
       matrix:
@@ -23,17 +25,36 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
-      - run: npx --yes @uniworkos/app version
-      - run: npx --yes @uniworkos/app init sample-miniapp
-      - run: npx --yes @uniworkos/app check --sample --auth --live
+      # A release is tested with its own version, which reaches npm after the release is published.
+      - name: Choose the version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cli=@uniworkos/app
+          if [ -n "$RELEASE_TAG" ]; then
+            version="${RELEASE_TAG#uniwork-app-v}"
+            if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::$RELEASE_TAG does not end in a version number"
+              exit 1
+            fi
+            cli="@uniworkos/app@$version"
+            for _ in $(seq 30); do
+              npm view "$cli" version | grep -q . && break
+              sleep 20
+            done
+          fi
+          echo "CLI=$cli" >> "$GITHUB_ENV"
+      - run: npx --yes "$CLI" version
+      - run: npx --yes "$CLI" init sample-miniapp
+      - run: npx --yes "$CLI" check --sample --auth --live
         working-directory: sample-miniapp
-      - run: npx --yes @uniworkos/app pack
+      - run: npx --yes "$CLI" pack
         working-directory: sample-miniapp
       - name: Open the preview page
         working-directory: sample-miniapp
         run: |
-          npx --yes @uniworkos/app dev --sample --no-open --port 4391 &
+          npx --yes "$CLI" dev --sample --no-open --port 4391 &
           curl --silent --show-error --fail --output /dev/null --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:4391/

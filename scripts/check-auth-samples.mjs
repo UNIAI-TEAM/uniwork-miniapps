@@ -61,11 +61,17 @@ function createSolidIconPng(size = 64) {
   ]);
 }
 
-function resolveUniworkAppBin() {
+/** The command that starts the CLI, as [program, ...first arguments]. */
+function resolveUniworkApp() {
   if (process.env.UNIWORK_APP_BIN) {
-    return process.env.UNIWORK_APP_BIN;
+    return [process.env.UNIWORK_APP_BIN];
   }
-  return process.platform === "win32" ? "uniwork-app.exe" : "uniwork-app";
+  if (process.platform !== "win32") {
+    return ["uniwork-app"];
+  }
+  // npm installs a .cmd file on Windows, which Node.js does not start without a shell.
+  const globalModules = spawnSync("npm root -g", { encoding: "utf8", shell: true }).stdout.trim();
+  return [process.execPath, path.join(globalModules, "@uniworkos", "app", "bin", "uniwork-app.mjs")];
 }
 
 function discoverSamples(filterArgs) {
@@ -697,7 +703,7 @@ async function runExtraSecurityProbes({ baseUrl, cfg, host, clientId, redirectUr
   }
 
   // Helper: complete an S256 authorization code sign-in and return { access_token, refresh_token }.
-  async function obtainTokenPair(state) {
+  async function obtainTokenPair(state, client = req, user = cfg.testUser) {
     const verifier = crypto.randomBytes(32).toString("base64url");
     const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
     const authStart = new URL(authzEndpoint);
@@ -716,7 +722,7 @@ async function runExtraSecurityProbes({ baseUrl, cfg, host, clientId, redirectUr
     let authCode = "";
 
     for (let hop = 0; hop < 12; hop++) {
-      const res = await req(curUrl, { method, body, headers });
+      const res = await client(curUrl, { method, body, headers });
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get("location") || "";
         const nextUrl = new URL(loc, curUrl).toString();
@@ -752,8 +758,8 @@ async function runExtraSecurityProbes({ baseUrl, cfg, host, clientId, redirectUr
         else if (i.attrs.type === "checkbox" && "checked" in i.attrs) params.append(i.attrs.name, i.attrs.value || "on");
       }
       if (isLogin) {
-        params.set(emailField, cfg.testUser?.email || "");
-        params.set(passwordField, cfg.testUser?.password || "");
+        params.set(emailField, user?.email || "");
+        params.set(passwordField, user?.password || "");
       } else {
         params.set(consentSubmitField, consentApproveValue);
       }
@@ -888,6 +894,123 @@ async function runExtraSecurityProbes({ baseUrl, cfg, host, clientId, redirectUr
     if (refreshAfterRevoke.status < 400 || refreshAfterRevoke.status >= 500) {
       failures.push(`revoked refresh_token still minted a token (HTTP ${refreshAfterRevoke.status})`);
     }
+    // UniWork revokes the refresh token only when a person disconnects, so that alone must end access.
+    const accessAfterRevoke = await fetch(apiUrl, {
+      headers: { Authorization: `Bearer ${tokB.access_token}` },
+      redirect: "manual",
+    });
+    if (accessAfterRevoke.status !== 401) {
+      failures.push(`the access token still worked after its refresh_token was revoked (API returned HTTP ${accessAfterRevoke.status})`);
+    }
+  }
+
+  // 5d. After another person signs in to the product in the same browser, the sign-in door must
+  //     issue a token for that person, not for the one who used the door before.
+  if (cfg.otherUser) {
+    const browser = makeCookieClient(baseUrl, host);
+    const submitForm = async (pagePath, values) => {
+      const page = await browser(`${baseUrl}${pagePath}`);
+      const form = parseForms(await page.text())[0];
+      if (!form) return page;
+      const params = new URLSearchParams();
+      for (const i of form.inputs) {
+        if (i.attrs.type === "hidden" && i.attrs.name) params.append(i.attrs.name, i.attrs.value || "");
+      }
+      for (const [k, v] of Object.entries(values)) params.set(k, v);
+      return browser(new URL(form.action || pagePath, `${baseUrl}${pagePath}`).toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: params.toString(),
+      });
+    };
+    const first = await obtainTokenPair("probe-first-person", browser);
+    const signedOut = await submitForm("/", {});
+    const signedIn = await submitForm(loginPath, {
+      [emailField]: cfg.otherUser.email,
+      [passwordField]: cfg.otherUser.password,
+    });
+    if (signedOut.status !== 302 && signedOut.status !== 303) {
+      failures.push(`signing out of the product failed (HTTP ${signedOut.status})`);
+    }
+    if (signedIn.status < 300 || signedIn.status >= 400) {
+      failures.push(`signing in as the second person failed (HTTP ${signedIn.status})`);
+    }
+    const second = first && (await obtainTokenPair("probe-second-person", browser, cfg.otherUser));
+    if (second) {
+      const who = await fetch(toLocalEndpoint(meta.userinfo_endpoint, baseUrl), {
+        headers: { Authorization: `Bearer ${second.access_token}` },
+        redirect: "manual",
+      });
+      const claims = who.ok ? await who.json() : {};
+      if (claims.email !== cfg.otherUser.email) {
+        failures.push(`the second person in the same browser got the token of ${claims.email || `nobody (HTTP ${who.status})`}`);
+      }
+    }
+
+    // The first person's connection must outlive the second one's sign-in.
+    if (first) {
+      const renewed = await fetch(tokenEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: first.refresh_token,
+          client_id: clientId,
+        }).toString(),
+        redirect: "manual",
+      });
+      if (!renewed.ok) {
+        failures.push(`the first person lost the connection when the second one signed in (HTTP ${renewed.status})`);
+      }
+    }
+
+    // 5e. UniWork sends prompt=login when a person changes accounts: the password form must come back,
+    //     although this person is signed in and has agreed before.
+    {
+      const url = new URL(authzEndpoint);
+      const params = {
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        scope: scopes,
+        state: "probe-prompt-login",
+        code_challenge: crypto.createHash("sha256").update("verifier-prompt-login").digest("base64url"),
+        code_challenge_method: "S256",
+        prompt: "login",
+      };
+      for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+      let current = url.toString();
+      let res = await browser(current);
+      for (let hop = 0; hop < 8 && res.status >= 300 && res.status < 400; hop++) {
+        current = new URL(res.headers.get("location") || "", current).toString();
+        if (current.startsWith(redirectUri)) break;
+        res = await browser(current);
+      }
+      const forms = parseForms(await res.text());
+      if (!forms.some((f) => f.inputs.some((i) => i.attrs.type === "password"))) {
+        failures.push(`prompt=login did not ask for the password again (HTTP ${res.status} at ${new URL(current).pathname})`);
+      }
+      const changed = await obtainTokenPair("probe-after-prompt-login", browser, cfg.testUser);
+      if (!changed) failures.push("no sign-in was possible after prompt=login");
+      await submitForm(loginPath, { [emailField]: cfg.otherUser.email, [passwordField]: cfg.otherUser.password });
+    }
+
+    // 5f. A person who is signed in to the product must not be able to register an OAuth client.
+    const home = parseForms(await (await browser(`${baseUrl}/`)).text());
+    const csrf = csrfHiddenParams(home);
+    for (const registerPath of ["/oauth/clients", "/oauth/register", "/connect/register"]) {
+      const body = new URLSearchParams(csrf);
+      body.set("name", "Self-made client");
+      body.set("redirect", "https://attacker.example/callback");
+      const res = await browser(`${baseUrl}${registerPath}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        body: body.toString(),
+      });
+      if (res.status < 400) {
+        failures.push(`a signed-in person registered an OAuth client at ${registerPath} (HTTP ${res.status})`);
+      }
+    }
   }
 
   // 6. Untrusted X-Forwarded-* / Forwarded headers must not poison discovery or redirects.
@@ -927,7 +1050,7 @@ async function runExtraSecurityProbes({ baseUrl, cfg, host, clientId, redirectUr
   return failures;
 }
 
-async function checkSample(name, uniworkBin) {
+async function checkSample(name, uniworkApp) {
   const sampleDir = path.join(samplesRoot, name);
   const checkJsonPath = path.join(sampleDir, "check.json");
   const cfg = JSON.parse(fs.readFileSync(checkJsonPath, "utf8"));
@@ -1024,7 +1147,7 @@ async function checkSample(name, uniworkBin) {
     checkArgs.push(tmpDir);
 
     console.log(`=== [${name}] Running uniwork-app check --auth ===`);
-    const checkRes = runCmd(uniworkBin, checkArgs, { capture: true });
+    const checkRes = runCmd(uniworkApp[0], [...uniworkApp.slice(1), ...checkArgs], { capture: true });
     const rawOut = (checkRes.stdout || "").trim();
     const rawErr = (checkRes.stderr || "").trim();
 
@@ -1099,18 +1222,18 @@ async function checkSample(name, uniworkBin) {
 
 async function main() {
   const filterArgs = process.argv.slice(2).filter((a) => !a.startsWith("-"));
-  const uniworkBin = resolveUniworkAppBin();
+  const uniworkApp = resolveUniworkApp();
   const samples = discoverSamples(filterArgs);
   if (samples.length === 0) {
     console.error("No samples with check.json found under auth-samples/");
     process.exit(1);
   }
-  console.log(`Using checker: ${uniworkBin}`);
+  console.log(`Using checker: ${uniworkApp.join(" ")}`);
   console.log(`Samples to check: ${samples.join(", ")}`);
 
   const results = [];
   for (const name of samples) {
-    results.push(await checkSample(name, uniworkBin));
+    results.push(await checkSample(name, uniworkApp));
   }
 
   console.log("\n=== Summary ===");

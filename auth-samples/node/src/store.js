@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 
 // Existing product user table (replace with your own database/ORM).
+// DEMO ONLY: these accounts and passwords are public. Remove them before you go live.
 export const USERS = [
   {
     id: "user-alice",
@@ -26,14 +27,14 @@ export const ITEMS = [
 
 const sessions = new Map();
 
-function hashPassword(plain) {
-  return crypto.createHash("sha256").update(`acme-demo:${plain}`).digest("hex");
+function hashPassword(plain, salt = crypto.randomBytes(16).toString("hex")) {
+  return `${salt}:${crypto.scryptSync(plain, salt, 32).toString("hex")}`;
 }
 
 export function authenticateUser(email, password) {
   const user = USERS.find((u) => u.email.toLowerCase() === String(email || "").trim().toLowerCase());
   if (!user) return null;
-  const candidate = hashPassword(String(password || ""));
+  const candidate = hashPassword(String(password || ""), user.passwordHash.split(":")[0]);
   if (!crypto.timingSafeEqual(Buffer.from(user.passwordHash), Buffer.from(candidate))) {
     return null;
   }

@@ -2,7 +2,7 @@
 
 return [
     'name' => 'Acme Desk',
-    'env' => env('APP_ENV', 'local'),
+    'env' => env('APP_ENV', 'production'),
     'debug' => (bool) env('APP_DEBUG', false),
     'url' => env('PUBLIC_URL', 'http://127.0.0.1:8080'),
     'timezone' => 'UTC',

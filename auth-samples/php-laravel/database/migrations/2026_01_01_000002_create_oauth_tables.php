@@ -36,27 +36,19 @@ return new class extends Migration {
 
         Schema::create('oauth_clients', function (Blueprint $table) {
             $table->string('id', 100)->primary();
-            $table->string('user_id', 100)->nullable()->index();
+            $table->nullableMorphs('owner');
             $table->string('name');
-            $table->string('secret', 100)->nullable();
+            $table->string('secret')->nullable();
             $table->string('provider')->nullable();
-            $table->text('redirect');
-            $table->boolean('personal_access_client');
-            $table->boolean('password_client');
+            $table->text('redirect_uris');
+            $table->text('grant_types');
             $table->boolean('revoked');
-            $table->timestamps();
-        });
-
-        Schema::create('oauth_personal_access_clients', function (Blueprint $table) {
-            $table->bigIncrements('id');
-            $table->string('client_id', 100);
             $table->timestamps();
         });
     }
 
     public function down(): void
     {
-        Schema::dropIfExists('oauth_personal_access_clients');
         Schema::dropIfExists('oauth_clients');
         Schema::dropIfExists('oauth_refresh_tokens');
         Schema::dropIfExists('oauth_access_tokens');

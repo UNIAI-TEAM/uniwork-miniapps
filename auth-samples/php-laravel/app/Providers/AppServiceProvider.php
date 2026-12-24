@@ -2,11 +2,20 @@
 
 namespace App\Providers;
 
+use App\Models\OAuthClient;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Passport\Passport;
 
 class AppServiceProvider extends ServiceProvider
 {
+    public function register(): void
+    {
+        // Passport's own routes let every signed-in person create OAuth clients (/oauth/clients).
+        // routes/web.php declares the few that a sign-in for UniWork needs.
+        Passport::ignoreRoutes();
+        Passport::useClientModel(OAuthClient::class);
+    }
+
     public function boot(): void
     {
         Passport::tokensCan([

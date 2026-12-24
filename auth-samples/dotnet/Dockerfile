@@ -1,11 +1,11 @@
-FROM mcr.microsoft.com/dotnet/sdk:8.0.425 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405 AS build
 WORKDIR /src
 COPY AuthSampleDotnet.csproj packages.lock.json ./
 RUN dotnet restore --locked-mode
 COPY . ./
 RUN dotnet publish -c Release -o /app/publish --no-restore
 
-FROM mcr.microsoft.com/dotnet/aspnet:8.0.34
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16
 WORKDIR /app
 COPY --from=build /app/publish ./
 ENV PORT=8080

@@ -1,0 +1,7 @@
+.env
+.env.*
+.git
+vendor/
+storage/
+bootstrap/cache/
+database/*.sqlite

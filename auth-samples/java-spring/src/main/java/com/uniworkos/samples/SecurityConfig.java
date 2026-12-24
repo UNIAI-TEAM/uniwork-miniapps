@@ -10,6 +10,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -21,7 +22,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
+import java.util.Objects;
 import java.util.function.Consumer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -34,6 +35,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.oauth2.server.authorization.OAuth2AuthorizationServerConfigurer;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
@@ -52,13 +54,11 @@ import org.springframework.security.oauth2.server.authorization.OAuth2Authorizat
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeAuthenticationProvider;
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationContext;
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationException;
-import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationProvider;
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationToken;
 import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationValidator;
 import org.springframework.security.oauth2.server.authorization.client.InMemoryRegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
-import org.springframework.security.oauth2.server.authorization.config.annotation.web.configurers.OAuth2AuthorizationServerConfigurer;
 import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
 import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
 import org.springframework.security.oauth2.server.authorization.settings.OAuth2TokenFormat;
@@ -68,11 +68,12 @@ import org.springframework.security.web.RedirectStrategy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
-import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.AnyRequestMatcher;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.ForwardedHeaderFilter;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 import org.springframework.web.util.UriComponentsBuilder;
 
 @Configuration
@@ -150,7 +151,7 @@ public class SecurityConfig {
     }
 
     @Bean
-    public PasswordEncoder passwordEncoder() {
+    public static PasswordEncoder passwordEncoder() {
         return PasswordEncoderFactories.createDelegatingPasswordEncoder();
     }
 
@@ -170,6 +171,21 @@ public class SecurityConfig {
                     response.setStatus(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
                     return;
                 }
+                // UniWork sends prompt=login when a person wants to change accounts: sign the current one
+                // out and come back without the parameter, so that your login page is shown.
+                if ("/oauth/authorize".equals(request.getRequestURI())
+                    && "GET".equals(request.getMethod())
+                    && List.of(Objects.requireNonNullElse(request.getParameter("prompt"), "").split(" ")).contains("login")) {
+                    HttpSession session = request.getSession(false);
+                    if (session != null) {
+                        session.invalidate();
+                    }
+                    response.sendRedirect(ServletUriComponentsBuilder.fromRequest(request)
+                        .replaceQueryParam("prompt")
+                        .build(true)
+                        .toUriString());
+                    return;
+                }
                 filterChain.doFilter(request, response);
             }
         };
@@ -179,12 +195,12 @@ public class SecurityConfig {
     }
 
     @Bean
-    public UserDetailsService userDetailsService(DemoStore store, PasswordEncoder encoder) {
+    public UserDetailsService userDetailsService(DemoStore store) {
         // UNIWORK-HOOK:session-user
         // Connect Spring Security's form login to your existing user table.
         return email -> store.findByEmail(email)
             .map(u -> User.withUsername(u.id())
-                .password(encoder.encode(u.password()))
+                .password(u.passwordHash())
                 .roles("USER")
                 .build())
             .orElseThrow(() -> new UsernameNotFoundException("User not found"));
@@ -205,7 +221,8 @@ public class SecurityConfig {
         // UNIWORK-HOOK:uniwork-client-config
         // Single pre-registered public client for UniWork; dynamic registration is disabled.
         // Redirect URI is read from UNIWORK_REDIRECT_URI and compared literally (RFC 9700 §4.4.2.2).
-        RegisteredClient uniworkClient = RegisteredClient.withId(UUID.randomUUID().toString())
+        // The id has to stay the same: stored tokens point to it.
+        RegisteredClient uniworkClient = RegisteredClient.withId(uniworkClientId)
             .clientId(uniworkClientId)
             .clientName("UniWork Miniapp")
             .clientAuthenticationMethod(ClientAuthenticationMethod.NONE)
@@ -232,7 +249,7 @@ public class SecurityConfig {
         List<RegisteredClient> clients = new ArrayList<>();
         clients.add(uniworkClient);
         if (StringUtils.hasText(otherAppClientSecret)) {
-            RegisteredClient otherAppClient = RegisteredClient.withId(UUID.randomUUID().toString())
+            RegisteredClient otherAppClient = RegisteredClient.withId(otherAppClientId)
                 .clientId(otherAppClientId)
                 .clientSecret(encoder.encode(otherAppClientSecret))
                 .clientName("Other App (Negative Test)")
@@ -283,8 +300,10 @@ public class SecurityConfig {
         RegisteredClientRepository registeredClientRepository,
         OAuth2AuthorizationService authorizationService
     ) throws Exception {
-        OAuth2AuthorizationServerConfigurer authServer = OAuth2AuthorizationServerConfigurer.authorizationServer();
+        OAuth2AuthorizationServerConfigurer authServer = new OAuth2AuthorizationServerConfigurer();
         RedirectStrategy redirectStrategy = new DefaultRedirectStrategy();
+        Consumer<OAuth2AuthorizationCodeRequestAuthenticationContext> exactRedirectValidator =
+            SecurityConfig::validateExactRedirectUri;
 
         http.securityMatcher(authServer.getEndpointsMatcher())
             .headers(headers -> headers
@@ -305,19 +324,10 @@ public class SecurityConfig {
                     .authenticationProvider(PublicClientSupport.publicClientFormProvider(registeredClientRepository)))
                 .authorizationEndpoint(authz -> authz
                     .consentPage("/oauth/consent")
-                    .authenticationProviders(providers -> providers.forEach(provider -> {
-                        if (provider instanceof OAuth2AuthorizationCodeRequestAuthenticationProvider authCodeProvider) {
-                            // Replace SAS's default redirect_uri validator (which allows dynamic loopback
-                            // ports per RFC 8252 §7.3) with exact string equality for every authorize request.
-                            Consumer<OAuth2AuthorizationCodeRequestAuthenticationContext> exactRedirectValidator =
-                                SecurityConfig::validateExactRedirectUri;
-                            authCodeProvider.setAuthenticationValidator(
-                                exactRedirectValidator.andThen(
-                                    OAuth2AuthorizationCodeRequestAuthenticationValidator.DEFAULT_SCOPE_VALIDATOR
-                                )
-                            );
-                        }
-                    }))
+                    // Replace Spring's default redirect_uri validator (which allows any loopback port
+                    // per RFC 8252 §7.3) with exact string equality for every authorize request.
+                    .authorizationCodeRequestAuthenticationValidator(exactRedirectValidator.andThen(
+                        OAuth2AuthorizationCodeRequestAuthenticationValidator.DEFAULT_SCOPE_VALIDATOR))
                     .authorizationResponseHandler((request, response, authentication) -> {
                         OAuth2AuthorizationCodeRequestAuthenticationToken authToken =
                             (OAuth2AuthorizationCodeRequestAuthenticationToken) authentication;
@@ -373,7 +383,7 @@ public class SecurityConfig {
                 // API endpoints (such as unauthenticated POST /oauth/revoke) receive HTTP 401.
                 .defaultAuthenticationEntryPointFor(
                     new LoginUrlAuthenticationEntryPoint("/login"),
-                    new AntPathRequestMatcher("/oauth/authorize")
+                    PathPatternRequestMatcher.withDefaults().matcher("/oauth/authorize")
                 )
                 .defaultAuthenticationEntryPointFor(
                     new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED),
