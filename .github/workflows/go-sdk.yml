@@ -1,0 +1,45 @@
+name: Go library
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "sdk/go/uniworkapp/**"
+      - ".github/workflows/go-sdk.yml"
+  pull_request:
+    paths:
+      - "sdk/go/uniworkapp/**"
+      - ".github/workflows/go-sdk.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The version in go.mod, and the newest one.
+        go: ["1.22.0", "stable"]
+    runs-on: ubuntu-latest
+    env:
+      # Go must not fetch a newer version of itself: that would hide a file that needs one.
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        working-directory: sdk/go/uniworkapp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: gofmt
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "These files are not formatted: $files" >&2
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test -race ./...
