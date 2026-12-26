@@ -206,6 +206,18 @@ func TestCallbackMeNeedsAWholeAnswer(t *testing.T) {
 	if got, err := clientOf(baseURL).Me(context.Background()); err != nil || len(got.Permissions) != 0 {
 		t.Fatalf("got %+v, %v", got, err)
 	}
+
+	// Nobody is present in a call of a trigger: the id is "", and still there.
+	const nobody = `{"organization_id":"org-a","workspace_id":"ws-1","permissions":[],"expires_at":"` + callbackExpires + `"`
+	for _, body := range []string{nobody + `}`, nobody + `,"user_id":null}`} {
+		baseURL, _ = fakeUniWork(t, respond(200, body))
+		_, err = clientOf(baseURL).Me(context.Background())
+		wantCallbackError(t, err, "unexpected_answer", 200)
+	}
+	baseURL, _ = fakeUniWork(t, respond(200, nobody+`,"user_id":""}`))
+	if got, err := clientOf(baseURL).Me(context.Background()); err != nil || got.UserID != "" || got.WorkspaceID != "ws-1" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
 }
 
 func TestCallbackDoesNotFollowARedirectWithTheToken(t *testing.T) {
