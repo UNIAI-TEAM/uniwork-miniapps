@@ -80,9 +80,38 @@ CREATE TABLE uniwork_invocations (
 
 Keep the rows for at least 24 hours: a repeat that finds no row writes a second time.
 
+## Triggers: posting into a channel when something happens
+
+A trigger of your manifest posts a card into a channel that a workspace admin chooses. UniWork calls your server for it, or your server sends UniWork the event.
+
+> UniWork switches triggers on for one organization at a time. Until then the app can still be submitted, reviewed and installed, and its triggers sleep: an event sent to UniWork is accepted and dropped.
+
+### A call for an event
+
+An event that runs one of your reads (`handler: action:<read>`) arrives as a signed call like any other, with `Context.Surface` = `"trigger"`. Nobody is present: `Context.UserID` is `""` and `Connection` is nil. Answer it by UniWork's signature alone, and answer at once: a trigger takes no 202. Everybody in the channel sees the card, so put into it only what every member may see. `Callback` reads what every ordinary member of the workspace can read; `tasks.write`, `chat.*` and `ai.complete` are refused with `permission_not_granted`.
+
+### Sending an event (`source: webhook`)
+
+When a workspace admin connects the trigger to a channel, UniWork shows a webhook address and a signing secret, once. They belong to that one connection and are not your app's signing secret.
+
+```go
+err := uniworkapp.SendWebhookEvent(ctx, uniworkapp.WebhookEvent{
+	URL:    os.Getenv("UNIWORK_HOOK_URL"),
+	Secret: os.Getenv("UNIWORK_HOOK_SECRET"),
+	ID:     "order-" + order.ID + "-created",
+	Data:   map[string]any{"code": order.Code, "total": order.Total},
+})
+```
+
+- `ID` is your own name of the event: 1 to 100 of the letters A to Z, digits, `-`, `_`, `:` and `.`. The same id again is accepted and does nothing, so use it every time you send this event again.
+- The library signs the time, the event id and the body and, while UniWork cannot be reached or asks to wait, tries up to five more times: 31 seconds of waiting plus the time of the requests, and longer when UniWork asks for it.
+- `Data` matches the `schema` of the trigger and takes at most 256 KB. An error is a `*WebhookError`, except when `ctx` ended or `Data` does not encode; with `payload_invalid`, its `Inputs` names what is wrong with each field.
+- Cards of events sent at nearly the same time can arrive in another order: an event that depends on order carries its own time or number in `Data`.
+- A nil error says that UniWork has the event, not that a card was posted. The workspace admin reads why not in the log of the connection.
+
 ## A refused access token
 
-When the action declares a connection, `r.AccessToken()` is the person's token for your system. If your system refuses it, return `ConnectionRejected`, before anything is changed:
+When the action declares a connection (a call for an event of a trigger never has one), `r.AccessToken()` is the person's token for your system. If your system refuses it, return `ConnectionRejected`, before anything is changed:
 
 ```go
 if res.StatusCode == http.StatusUnauthorized {
@@ -94,7 +123,7 @@ UniWork gets a new token and sends the same call once more, and that second call
 
 ## Calling UniWork back
 
-`r.Callback` is a client that reads and writes UniWork as the person who called the action, with the permissions the organization granted your app. This action creates a task and needs `tasks.write`:
+`r.Callback` is a client that reads and writes UniWork as the person who called the action, with the permissions the organization granted your app (in a [call for an event of a trigger](#a-call-for-an-event) there is no such person). This action creates a task and needs `tasks.write`:
 
 ```go
 func approveOrder(ctx context.Context, r *uniworkapp.Request) (any, error) {
@@ -113,7 +142,7 @@ func approveOrder(ctx context.Context, r *uniworkapp.Request) (any, error) {
 - Every write needs a `RequestID`, a name for that write within the action. A repeat with the same id does not write again: it gets the first answer, with `Replayed` set. This also holds when UniWork delivers the whole call a second time. One call can write 20 times, repeats included, and an action declared a read in your manifest cannot write.
 - A write answers only what names the object: `task_id`, `key` and `revision` for a task, `task_id` and `comment_id` for a comment. To read a task, call `tasks_get`, which needs `tasks.read`.
 - A search such as `tasks_search` answers `Rows` and, when there are more, `NextCursor`: send it as `cursor` of the same search.
-- `chat_post_card` posts a card into the channel the call came from and needs `chat.post_card`. Name a read of your app that has a `card` and declares `result_visibility: channel`, and send the values that read would answer: `map[string]any{"action": "get_order", "input": map[string]any{"code": code}, "output": order}`. UniWork draws the card from your manifest. The answer is `message_id` and `revision`. To draw the card again, send both with the new values to `chat_update_card`; when the card has moved on you get `card_changed` with the current `Revision` on the error. One call posts at most 3 cards, and only a write action that a command or a button called can post one.
+- `chat_post_card` posts a card into the channel the call came from and needs `chat.post_card`. Name a read of your app that has a `card` and declares `result_visibility: channel`, and send the values that read would answer: `map[string]any{"action": "get_order", "input": map[string]any{"code": code}, "output": order}`. UniWork draws the card from your manifest. A picture on that card is sent the same way: the field holds an `https` address on a host of `allowed_hosts`, or of `endpoint`, that opens without a key, and UniWork keeps a copy. The answer is `message_id` and `revision`. To draw the card again, send both with the new values to `chat_update_card`; when the card has moved on you get `card_changed` with the current `Revision` on the error. One call posts at most 3 cards, and only a write action that a command or a button called can post one.
 - `chat_read_mention_context` needs `chat.read_room`. When a message names your app, it answers as `Rows` that message and the 20 before it, oldest first: `text`, `sender_name` and `created_at` among others. In a thread these are the messages of the thread. Once its writer edits the message you get `no_mention`.
 - `r.Callback.Me(ctx)` tells which organization, workspace and person the call is for, and your permissions.
 - All apps of an organization together can run 8 calls at once, one of them `documents_get`, and 4 questions to the AI model. One more fails with `callback_busy` and `RetryAfter`: it did not run and is not part of the 20 writes or the 5 questions.
@@ -137,7 +166,7 @@ answer, err := r.Callback.AIComplete(ctx, uniworkapp.Question{
 - One call can ask 5 times. A question that failed counts too, and one you stop waiting for is still paid for. The model has 30 seconds for each, and the client waits 35.
 - Refusals worth handling: `ai_quota_exceeded` (402), `ai_opted_out` (403, the person turned AI off), `ai_limit_reached` (403), `ai_rate_limited` (429) and `ai_provider_timeout` (504).
 - A write into UniWork after a question runs at once, as it does without one: the person started the call, and what that person agreed to does not change. UniWork's audit log marks the write and the call with `ai_used`. Check what the model wrote before you write it: it is text, and the material you sent may have carried instructions of its own.
-- This is about a call that a person started. What UniWork's own assistant asks before it runs a write action of your app does not change. An app that acts by itself, on an event or a schedule, does not exist yet; there a write after a question will wait for a person's approval.
+- This is about a call that a person started. What UniWork's own assistant asks before it runs a write action of your app does not change. In a [call for an event of a trigger](#a-call-for-an-event) nobody is present, and UniWork refuses `ai.complete` there. An app that runs on a schedule does not exist yet.
 
 ## Small values in UniWork
 
