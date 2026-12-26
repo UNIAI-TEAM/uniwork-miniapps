@@ -178,14 +178,20 @@ func answerOf(fields map[string]any) (*CallbackAnswer, bool) {
 // Me tells whom the app works for. The error is a *CallbackError unless ctx
 // ended.
 func (c *Callback) Me(ctx context.Context) (*CallbackMe, error) {
-	var me CallbackMe
+	var me struct {
+		CallbackMe
+		// Takes the place of the embedded field: an id that is missing is drift,
+		// "" is a call of a trigger, where nobody is present.
+		UserID *string `json:"user_id"`
+	}
 	if err := c.send(ctx, readTimeout, http.MethodGet, "/me", nil, &me); err != nil {
 		return nil, err
 	}
-	if me.OrganizationID == "" || me.WorkspaceID == "" || me.UserID == "" || me.Permissions == nil || me.ExpiresAt.IsZero() {
+	if me.OrganizationID == "" || me.WorkspaceID == "" || me.UserID == nil || me.Permissions == nil || me.ExpiresAt.IsZero() {
 		return nil, unexpectedAnswer(http.StatusOK)
 	}
-	return &me, nil
+	me.CallbackMe.UserID = *me.UserID
+	return &me.CallbackMe, nil
 }
 
 // SendResult sends the result of a call that was answered with 202, once and

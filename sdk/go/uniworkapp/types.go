@@ -16,7 +16,9 @@ type Request struct {
 	// Input is a JSON object, with its numbers as they were sent. See Decode.
 	Input   json.RawMessage `json:"input"`
 	Context InvokeContext   `json:"context"`
-	// Connection is nil unless the manifest declares a connection for the action.
+	// Connection is nil unless the manifest declares a connection for the action,
+	// and always for a call of a trigger: nobody's sign-in is used while nobody is
+	// present. Answer such a call by UniWork's signature alone.
 	Connection *Connection `json:"connection"`
 	// Callback reads and writes UniWork as the person. It is nil when UniWork sent
 	// no token for it.
@@ -46,10 +48,12 @@ func (r *Request) AccessToken() string {
 type InvokeContext struct {
 	OrganizationID string `json:"organization_id"`
 	WorkspaceID    string `json:"workspace_id"`
-	UserID         string `json:"user_id"`
+	// UserID is "" when nobody is present: a call for an event of a trigger.
+	UserID string `json:"user_id"`
 	// Locale is the person's language, for example "vi".
 	Locale string `json:"locale"`
-	// Surface is the place in UniWork the call came from, for example "page".
+	// Surface is the place in UniWork the call came from, for example "page", or
+	// "trigger" for an event.
 	Surface string `json:"surface"`
 }
 
